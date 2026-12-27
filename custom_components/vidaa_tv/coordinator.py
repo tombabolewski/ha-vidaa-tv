@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from pathlib import Path
 from datetime import timedelta
 from typing import Any
 
@@ -14,6 +15,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from vidaa import APPS, AsyncVidaaTV
+from vidaa.config import TokenStorage
 from vidaa.wol import wake_tv
 from .const import DOMAIN, SCAN_INTERVAL, STATE_FAKE_SLEEP, CONF_MAC, CONF_HOST, CONF_DEVICE_ID
 
@@ -116,6 +118,16 @@ class VidaaTVDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except Exception as err:
             _LOGGER.warning("Error fetching device info: %s", err)
 
+    def _pairing_expired(self) -> bool:
+        """Return True if the stored pairing token exists and has expired."""
+        storage = TokenStorage(Path(self.hass.config.config_dir) / ".vidaa_tv_tokens.json")
+        status = storage.get_token_status(
+            device_id=self.entry.data.get(CONF_DEVICE_ID) or self.entry.data.get(CONF_MAC),
+            host=self.entry.data[CONF_HOST],
+            port=self.entry.data.get("port", 36669),
+        )
+        return bool(status.get("has_token")) and bool(status.get("needs_reauth"))
+
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch data from TV."""
         start = time.monotonic()
@@ -130,6 +142,17 @@ class VidaaTVDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 connected = await self.tv.async_connect(timeout=5)
                 if not connected:
                     self._available = False
+                    # The TV answers CONNACK 5 once the refresh token has expired,
+                    # which never matches the "auth" check below. Report it as an
+                    # auth failure so the user gets a reauth repair.
+                    if await self.hass.async_add_executor_job(self._pairing_expired):
+                        try:
+                            await self.tv.async_disconnect()
+                        except Exception:
+                            pass
+                        raise ConfigEntryAuthFailed(
+                            "Pairing with the TV has expired. Please re-pair."
+                        )
                     raise UpdateFailed("Failed to connect to TV")
 
             self._available = True
