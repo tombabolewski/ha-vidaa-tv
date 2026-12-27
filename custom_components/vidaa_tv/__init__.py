@@ -19,6 +19,7 @@ from .const import (
     CONF_HOST,
     CONF_PORT,
     CONF_MAC,
+    CONF_DEVICE_ID,
     DEFAULT_PORT,
     PLATFORMS,
     SERVICE_SEND_KEY,
@@ -63,6 +64,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: VidaaTVConfigEntry) -> b
     mac = entry.data.get(CONF_MAC)
 
     _LOGGER.debug("Setting up Vidaa TV at %s:%s", host, port)
+
+    # Entries created by older versions have no unique ID, so SSDP discovery
+    # kept offering an already configured TV. Backfill it from the MAC, using
+    # the same format as the config flow.
+    if entry.unique_id is None:
+        entry_mac = entry.data.get(CONF_DEVICE_ID) or mac
+        if entry_mac:
+            unique_id = entry_mac.replace(":", "").lower()
+            if not any(
+                other.unique_id == unique_id
+                for other in hass.config_entries.async_entries(DOMAIN)
+                if other.entry_id != entry.entry_id
+            ):
+                hass.config_entries.async_update_entry(entry, unique_id=unique_id)
 
     # Set up token storage in HA config directory
     config_dir = Path(hass.config.config_dir)

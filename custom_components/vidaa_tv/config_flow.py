@@ -340,13 +340,20 @@ class VidaaTVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._discovery_info = discovery_info
         self._name = discovery_info.upnp.get("friendlyName", DEFAULT_NAME)
 
-        # Set unique ID from USN
-        usn = discovery_info.ssdp_usn
-        if usn:
-            if "::" in usn:
-                unique_id = usn.split("::")[0].replace("uuid:", "")
-            else:
-                unique_id = usn.replace("uuid:", "")
+        # Entries created before unique IDs were set have none, so the unique ID
+        # check below cannot match them. Abort if this host is already set up.
+        self._async_abort_entries_match({CONF_HOST: self._host})
+
+        # Use the same unique ID as manual setup and pairing (MAC without colons),
+        # so a discovered TV matches an existing entry. Fall back to the USN.
+        self._mac = await self._async_resolve_mac()
+        if self._mac:
+            self._device_id = self._mac
+            unique_id = self._mac.replace(":", "").lower()
+        else:
+            usn = discovery_info.ssdp_usn or ""
+            unique_id = usn.split("::")[0].replace("uuid:", "") or None
+        if unique_id:
             await self.async_set_unique_id(unique_id)
             self._abort_if_unique_id_configured(updates={CONF_HOST: self._host})
 
@@ -357,8 +364,8 @@ class VidaaTVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Confirm the discovered device, then proceed to pairing."""
         if user_input is not None:
-            # Resolve MAC
-            self._mac = await self._async_resolve_mac()
+            # Resolve MAC (keep the one found during discovery if ARP fails now)
+            self._mac = await self._async_resolve_mac() or self._mac
 
             # Connect and start pairing
             await self._async_cleanup_client()
