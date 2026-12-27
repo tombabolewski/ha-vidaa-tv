@@ -10,7 +10,7 @@ import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
@@ -19,6 +19,7 @@ from .const import (
     CONF_HOST,
     CONF_PORT,
     CONF_MAC,
+    CONF_DEVICE_ID,
     DEFAULT_PORT,
     PLATFORMS,
     SERVICE_SEND_KEY,
@@ -77,6 +78,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: VidaaTVConfigEntry) -> b
         enable_persistence=True,
         storage=storage,
     )
+
+    # An expired pairing makes the TV reject the MQTT connection with CONNACK 5
+    # ("not authorized"). Detect it from the stored token so Home Assistant starts
+    # a reauth flow (shown in Repairs) instead of retrying setup forever.
+    def _pairing_expired() -> bool:
+        status = storage.get_token_status(
+            device_id=entry.data.get(CONF_DEVICE_ID) or mac, host=host, port=port
+        )
+        # Only when a token exists and has expired, never on a failed lookup.
+        return bool(status.get("has_token")) and bool(status.get("needs_reauth"))
+
+    if await hass.async_add_executor_job(_pairing_expired):
+        raise ConfigEntryAuthFailed("Pairing with the TV has expired. Please re-pair.")
 
     # Try to connect
     try:
